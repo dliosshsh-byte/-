@@ -32,7 +32,27 @@ db.exec(`
     max_health INTEGER,
     day INTEGER,
     location TEXT,
+    reputation INTEGER DEFAULT 0,
     state_json TEXT
+  );
+
+  CREATE TABLE IF NOT EXISTS sealed_archives (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    user_email TEXT,
+    mode TEXT,
+    identity_name TEXT,
+    death_day INTEGER,
+    world_impact TEXT,
+    state_json TEXT,
+    created_at DATETIME DEFAULT CURRENT_TIMESTAMP
+  );
+
+  CREATE TABLE IF NOT EXISTS event_history (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    user_email TEXT,
+    day_range TEXT,
+    summary TEXT,
+    created_at DATETIME DEFAULT CURRENT_TIMESTAMP
   );
 
   CREATE TABLE IF NOT EXISTS loop_history (
@@ -70,7 +90,8 @@ async function startServer() {
   const app = express();
   const PORT = 3000;
 
-  app.use(express.json());
+  app.use(express.json({ limit: '50mb' }));
+  app.use(express.urlencoded({ limit: '50mb', extended: true }));
 
   // API Routes
   app.post("/api/auth", (req, res) => {
@@ -86,10 +107,12 @@ async function startServer() {
   app.get("/api/state/:email", (req, res) => {
     const { email } = req.params;
     const loop = db.prepare("SELECT * FROM current_loop WHERE user_email = ?").get(email);
-    const imprints = db.prepare("SELECT * FROM imprints WHERE user_email = ? AND unlocked = 1").all(email);
+    const imprints = db.prepare("SELECT * FROM imprints WHERE user_email = ?").all(email);
     const achievements = db.prepare("SELECT * FROM achievements WHERE user_email = ?").all(email);
     const tasks = db.prepare("SELECT * FROM tasks WHERE user_email = ? AND status = 'ACTIVE'").all(email);
-    res.json({ loop, imprints, achievements, tasks });
+    const eventHistory = db.prepare("SELECT * FROM event_history WHERE user_email = ? ORDER BY created_at DESC").all(email);
+    const sealedArchives = db.prepare("SELECT * FROM sealed_archives WHERE user_email = ? ORDER BY created_at DESC").all(email);
+    res.json({ loop, imprints, achievements, tasks, eventHistory, sealedArchives });
   });
 
   app.post("/api/add-task", (req, res) => {
@@ -129,27 +152,52 @@ async function startServer() {
   });
 
   app.post("/api/start-loop", (req, res) => {
-    const { email, mode, identity } = req.body;
+    const { email, mode, identity, archiveId } = req.body;
     try {
+      // Clear ALL tasks for a fresh start
+      const result = db.prepare("DELETE FROM tasks WHERE user_email = ?").run(email);
+      console.log(`Deleted ${result.changes} tasks for ${email}`);
+      
+      let reputation = 0;
+      let initialAffinity = identity.favor || {};
+      let initialHistory = ["Arrived in Gotham City"];
+
+      if (archiveId) {
+        const archive = db.prepare("SELECT * FROM sealed_archives WHERE id = ? AND user_email = ?").get(archiveId, email);
+        if (archive) {
+          const parsedState = JSON.parse(archive.state_json);
+          reputation = parsedState.reputation || 0;
+          // We can inherit some affinity or history if needed, but for now just reputation
+        }
+      }
+      
+      const stateJson = JSON.stringify({ 
+        affinity: initialAffinity, 
+        history: initialHistory,
+        reputation: reputation,
+        identity: identity 
+      });
+
       db.prepare(`
         INSERT OR REPLACE INTO current_loop 
-        (user_email, mode, identity_id, identity_name, identity_tier, health, max_health, day, location, state_json)
-        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-      `).run(email, mode, identity.id, identity.name, identity.tier, 100, 100, 1, "Gotham City", JSON.stringify({ affinity: {} }));
+        (user_email, mode, identity_id, identity_name, identity_tier, health, max_health, day, location, reputation, state_json)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+      `).run(email, mode, identity.id, identity.identity_title, identity.tier, 100, 100, 1, "Gotham City", reputation, stateJson);
       res.json({ success: true });
     } catch (err) {
+      console.error("Failed to start loop", err);
       res.status(500).json({ error: "Failed to start loop" });
     }
   });
 
   app.post("/api/update-loop", (req, res) => {
-    const { email, health, day, location, state_json } = req.body;
+    const { email, health, day, location, reputation, state_json } = req.body;
     try {
       db.prepare(`
         UPDATE current_loop 
-        SET health = ?, day = ?, location = ?, state_json = ?
+        SET health = ?, day = ?, location = ?, reputation = ?, state_json = ?
         WHERE user_email = ?
-      `).run(health, day, location, state_json, email);
+      `).run(health, day, location, reputation, state_json, email);
       res.json({ success: true });
     } catch (err) {
       res.status(500).json({ error: "Failed to update loop" });
@@ -171,7 +219,7 @@ async function startServer() {
   });
 
   app.post("/api/end-loop", (req, res) => {
-    const { email, outcome, summary } = req.body;
+    const { email, outcome, summary, worldImpact, eventHistory } = req.body;
     try {
       const loop = db.prepare("SELECT * FROM current_loop WHERE user_email = ?").get(email);
       if (loop) {
@@ -179,10 +227,26 @@ async function startServer() {
           INSERT INTO loop_history (user_email, identity_name, outcome, summary)
           VALUES (?, ?, ?, ?)
         `).run(email, loop.identity_name, outcome, summary);
+        
+        // Save to sealed_archives
+        db.prepare(`
+          INSERT INTO sealed_archives (user_email, mode, identity_name, death_day, world_impact, state_json)
+          VALUES (?, ?, ?, ?, ?, ?)
+        `).run(email, loop.mode, loop.identity_name, loop.day, worldImpact || "无显著影响", loop.state_json);
+        
+        // Save event history
+        if (eventHistory && eventHistory.length > 0) {
+          const stmt = db.prepare("INSERT INTO event_history (user_email, day_range, summary) VALUES (?, ?, ?)");
+          for (const event of eventHistory) {
+            stmt.run(email, event.day_range, event.summary);
+          }
+        }
+        
         db.prepare("DELETE FROM current_loop WHERE user_email = ?").run(email);
       }
       res.json({ success: true });
     } catch (err) {
+      console.error("Failed to end loop", err);
       res.status(500).json({ error: "Failed to end loop" });
     }
   });

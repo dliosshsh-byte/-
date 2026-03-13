@@ -1,13 +1,25 @@
 export interface Identity {
   id: string;
-  name: string;
+  name: string; // Real Name
+  identity_title: string; // Current Identity Title (e.g. "Batman", "GCPD Detective")
   tier: 'Common' | 'Uncommon' | 'Rare' | 'Epic' | 'Legendary';
   lore: string;
+  bio: string;
+  age: number;
+  appearance: {
+    hair: string;
+    eyes: string;
+    score: number;
+    description: string;
+  };
+  relatives: string[];
+  surface_identity: string;
+  hidden_identity?: string;
   favor: { [npc: string]: number };
   skill: string;
   bloodline?: string; // For Epic+
   hidden_power?: string; // For Epic+
-  hidden_identity?: string; // For Epic+
+  avatar_url?: string;
 }
 
 export interface Task {
@@ -27,6 +39,7 @@ export interface LoopState {
   max_health: number;
   day: number;
   location: string;
+  reputation: number;
   state_json: string; // Contains affinity, history, etc.
 }
 
@@ -43,7 +56,26 @@ export interface Achievement {
   unlocked_at?: string;
 }
 
+export interface EventHistory {
+  id: number;
+  day_range: string;
+  summary: string;
+  created_at: string;
+}
+
+export interface SealedArchive {
+  id: number;
+  mode: 'Normal' | 'Nightmare';
+  identity_name: string;
+  death_day: number;
+  world_impact: string;
+  state_json: string;
+  created_at: string;
+}
+
 export interface GameState {
   affinity: { [npc: string]: number };
   history: string[];
+  reputation: number;
+  eventHistory: EventHistory[];
 }
